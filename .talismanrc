@@ -190,3 +190,10 @@ fileignoreconfig:
 - filename: ui/src/pages/Login/index.tsx
   checksum: 213c6441dc87d82ce6b97679d457ae56c6e40ef13a89bddd4f21afcf566b5576
 version: "1.0"
+
+fileignoreconfig:
+- filename: upload-api/scripts/build-migrations.js
+  checksum: 53a98da2d1e14e223d6e040495d68e9f445f271ce051a844649f5d1e6bdfa28b
+- filename: index.js
+  checksum: 79c9bdec6f99459d6630724d00d1c706a2ff264f342bf0d376ec2b2d5d50fd72
+version: "1.0"
