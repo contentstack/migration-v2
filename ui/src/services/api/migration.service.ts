@@ -113,12 +113,17 @@ export const getContentTypes = (
   projectId: string,
   skip: number,
   limit: number,
-  searchText: string
+  searchText: string,
+  filter?: 'new' | 'old'
 ) => {
   try {
     const encodedSearchText = encodeURIComponent(searchText);
+    // Delta migration (iteration > 1): 'new' → first-time content types for Step 3 (field
+    // mapping), 'old' → already-migrated content types for Step 4 (entry mapping). Ignored on
+    // iteration 1 by the backend.
+    const filterQuery = filter ? `&filter=${filter}` : '';
     return getCall(
-      `${API_VERSION}/mapper/contentTypes/${projectId}/${skip}/${limit}/${encodedSearchText}?`,
+      `${API_VERSION}/mapper/contentTypes/${projectId}/${skip}/${limit}/${encodedSearchText}?${filterQuery}`,
       options()
     );
   } catch (error) {
@@ -367,3 +372,116 @@ export const getMigrationLogs = async (orgId: string, projectId: string, stackId
     }
   }
 }
+
+export const restartMigration = async (orgId: string, projectId: string) => {
+  try {
+    return await postCall(
+      `${API_VERSION}/migration/restart/${orgId}/${projectId}`, {}, options());
+  } catch (error) {
+    return error;
+  }
+}
+
+export const getEntryMapping = async (
+  contentTypeId: string,
+  skip: number,
+  limit: number,
+  searchText: string,
+  projectId: string,
+  locale?: string
+) => {
+  try {
+    const encodedSearchText = encodeURIComponent(searchText);
+    const localeQuery = locale ? `locale=${encodeURIComponent(locale)}` : '';
+    return await getCall(
+      `${API_VERSION}/mapper/entryMapping/${projectId}/${contentTypeId}/${skip}/${limit}/${encodedSearchText}?${localeQuery}`,
+      options()
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`${error.message}`);
+    } else {
+      throw new Error('Unknown error');
+    }
+  }
+};
+export const updateEntryMapper = async (
+  projectId: string,
+  data: ObjectType
+) => {
+  try {
+    return await putCall(
+      `${API_VERSION}/mapper/updateEntryStatus/${projectId}`,
+      data,
+      options()
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`${error.message}`);
+    } else {
+      throw new Error('Unknown error');
+    }
+  }
+};
+
+export const getAssetMapping = async (
+  skip: number,
+  limit: number,
+  searchText: string,
+  projectId: string,
+  status?: string
+) => {
+  try {
+    const encodedSearchText = encodeURIComponent(searchText);
+    const statusQuery = status ? `&status=${encodeURIComponent(status)}` : '';
+    return await getCall(
+      `${API_VERSION}/mapper/assetMapping/${projectId}/${skip}/${limit}/${encodedSearchText}?${statusQuery}`,
+      options()
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`${error.message}`);
+    } else {
+      throw new Error('Unknown error');
+    }
+  }
+};
+
+export const updateAssetMapper = async (
+  projectId: string,
+  data: ObjectType
+) => {
+  try {
+    return await putCall(
+      `${API_VERSION}/mapper/updateAssetStatus/${projectId}`,
+      data,
+      options()
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`${error.message}`);
+    } else {
+      throw new Error('Unknown error');
+    }
+  }
+};
+
+export const retryAssetDownload = async (
+  projectId: string,
+  assetUid: string
+) => {
+  try {
+    return await putCall(
+      `${API_VERSION}/mapper/retryAsset/${projectId}/${assetUid}`,
+      {},
+      options()
+    );
+  } catch (error) {
+    if (error instanceof Error) {
+      throw new Error(`${error.message}`);
+    } else {
+      throw new Error('Unknown error');
+    }
+  }
+};
+

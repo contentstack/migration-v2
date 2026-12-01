@@ -12,6 +12,13 @@ vi.mock('../../../src/controllers/projects.contentMapper.controller.js', () => (
     resetContentType: vi.fn((_req: any, res: any) => res.status(200).json({})),
     removeContentMapper: vi.fn((_req: any, res: any) => res.status(200).json({})),
     updateContentMapper: vi.fn((_req: any, res: any) => res.status(200).json({})),
+    getEntryMapping: vi.fn((_req: any, res: any) => res.status(200).json({})),
+    updateEntryStatus: vi.fn((_req: any, res: any) => res.status(200).json({})),
+    getSingleContentTypes: vi.fn((_req: any, res: any) => res.status(200).json({})),
+    getSingleGlobalField: vi.fn((_req: any, res: any) => res.status(200).json({})),
+    getAssetMapping: vi.fn((_req: any, res: any) => res.status(200).json({})),
+    updateAssetStatus: vi.fn((_req: any, res: any) => res.status(200).json({})),
+    retryAssetDownload: vi.fn((_req: any, res: any) => res.status(200).json({})),
   },
 }));
 

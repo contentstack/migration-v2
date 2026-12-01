@@ -224,3 +224,36 @@ export interface ModifiedField {
   _canSelect?: boolean;
   contentstackFieldType?: string;
 }
+
+export interface EntryMapperType {
+  id: string;
+  projectId: string;
+  contentTypeId: string;
+  contentTypeUid: string;
+  entryName: string;
+  otherCmsEntryUid: string;
+  isUpdate: boolean;
+  contentstackEntryUid?: string;
+  _canSelect?: boolean;
+  isDuplicateEntry?: boolean;
+}
+
+export interface AssetMapperType {
+  id: string;
+  projectId: string;
+  otherCmsAssetUid: string;
+  filename: string;
+  title: string;
+  file_size: number | string;
+  assetPath: string;
+  isUpdate: boolean;
+  isChanged?: boolean;
+  contentstackAssetUid?: string;
+  _canSelect?: boolean;
+  hasSource?: boolean;
+  // 'missing' — no url/upload in the source at all, nothing to retry.
+  // 'failed' — had a source but the last migration run's download attempt threw; retriable.
+  // 'ok' — no known issue.
+  status?: 'missing' | 'failed' | 'ok';
+  errorMessage?: string;
+}

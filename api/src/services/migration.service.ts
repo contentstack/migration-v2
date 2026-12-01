@@ -4,6 +4,7 @@
 import { Request } from 'express';
 import path from 'path';
 import ProjectModelLowdb from '../models/project-lowdb.js';
+import getUidMapperDb from '../models/uidMapper.js';
 import { config } from '../config/index.js';
 import { safePromise, getLogMessage } from '../utils/index.js';
 import https from '../utils/https.utils.js';
@@ -14,13 +15,16 @@ import {
   HTTP_TEXTS,
   HTTP_CODES,
   LOCALE_MAPPER,
-  STEPPER_STEPS,
+  getStepperSteps,
   CMS,
   GET_AUDIT_DATA,
+  MIGRATION_DATA_CONFIG,
+  DATABASE_FILES,
 } from '../constants/index.js';
 import {
   BadRequestError,
   ExceptionFunction,
+  NotFoundError,
 } from '../utils/custom-errors.utils.js';
 import { fieldAttacher } from '../utils/field-attacher.utils.js';
 import { siteCoreService } from './sitecore.service.js';
@@ -38,12 +42,22 @@ import fsPromises from 'fs/promises';
 import { matchesSearchText } from '../utils/search.util.js';
 import { taxonomyService } from './taxonomy.service.js';
 import { globalFieldServie } from './globalField.service.js';
-import { getSafePath, sanitizeStackId } from '../utils/sanitize-path.utils.js';
+import {
+  assertResolvedPathUnderBase,
+  getSafePath,
+  sanitizeOrgId,
+  sanitizeProjectId,
+  sanitizeStackId,
+} from '../utils/sanitize-path.utils.js';
 import { aemService } from './aem.service.js';
 import { requestWithSsoTokenRefresh } from '../utils/sso-request.utils.js';
+import { utilsUpdateCli } from './updateEntryCli.service.js';
+import { clearStaleEntries, enrichConfigWithAssetMapping, enrichConfigWithEntryMapping, enrichConfigWithAssetUpdates, ensureUpdateConfigFile, removeEntriesFromDatabase } from '../utils/entry-update.utils.js';
+import { removeExistingAssets, saveAssetMetadata, AssetUpdate } from '../utils/asset-update.utils.js';
+import { extractLocalesFromUpdateConfig, recordMigratedLocales } from '../utils/locale-migration.utils.js';
 
 /**
- * Creates a test stack.
+ * Creates a test stack.  
  *
  * @param req - The request object containing the necessary parameters.
  * @returns A promise that resolves to a LoginServiceType object.
@@ -140,7 +154,9 @@ const createTestStack = async (req: Request): Promise<LoginServiceType> => {
       
 
       ProjectModelLowdb.update((data: any) => {
-        data.projects[index].current_step = STEPPER_STEPS['TESTING'];
+        // Delta migration: Testing is step 5 on iteration 2+ (4 on iteration 1).
+        data.projects[index].current_step =
+          getStepperSteps(data.projects[index]?.iteration)['TESTING'];
         data.projects[index].current_test_stack_id = res?.data?.stack?.api_key;
         data.projects[index].test_stacks.push({
           stackUid: res?.data?.stack?.api_key,
@@ -297,12 +313,20 @@ const startTestMigration = async (req: Request): Promise<any> => {
     const {
       legacy_cms: { cms, file_path },
     } = project;
+    const logsBase = path.resolve(process.cwd(), 'logs');
+    const safeTestProjectId = sanitizeProjectId(projectId);
+    const safeTestStackId = sanitizeStackId(project?.current_test_stack_id);
+    if (!safeTestProjectId || !safeTestStackId) {
+      throw new BadRequestError(
+        'Invalid project or test stack identifier; cannot create log file path.'
+      );
+    }
     const loggerPath = path.join(
-      process.cwd(),
-      'logs',
-      projectId,
-      `${project?.current_test_stack_id}.log`
+      logsBase,
+      safeTestProjectId,
+      `${safeTestStackId}.log`
     );
+    assertResolvedPathUnderBase(logsBase, loggerPath);
     const message = getLogMessage(
       'startTestMigration',
       'Starting Test Migration...',
@@ -408,13 +432,28 @@ const startTestMigration = async (req: Request): Promise<any> => {
     };
 
     await copyLogsToTestStack(project?.current_test_stack_id, loggerPath);
+    // Clear any stale entries from a previous run before re-transforming, so orphaned
+    // chunk files cannot clobber this run's entry data during the update step.
+    clearStaleEntries(project?.current_test_stack_id, loggerPath);
+    // fieldAttacher uses destinationStackId as a path segment when writing content-type
+    // files. Confirm the sanitized stack id resolves inside the migration-data base before
+    // passing it in, so request-derived input cannot escape via path traversal.
+    const testMigrationDataBase = path.resolve(
+      process.cwd(),
+      MIGRATION_DATA_CONFIG.DATA
+    );
+    assertResolvedPathUnderBase(
+      testMigrationDataBase,
+      path.join(testMigrationDataBase, safeTestStackId)
+    );
     const contentTypes = await fieldAttacher({
       orgId,
-      projectId,
-      destinationStackId: project?.current_test_stack_id,
+      projectId: safeTestProjectId,
+      destinationStackId: safeTestStackId,
       region,
       user_id,
       is_sso,
+      isTest: true
     });
     
     await marketPlaceAppService?.createAppManifest({
@@ -702,12 +741,27 @@ const startMigration = async (req: Request): Promise<any> => {
     const {
       legacy_cms: { cms, file_path },
     } = project;
+    const logsBase = path.resolve(process.cwd(), 'logs');
+    const safeFinalProjectId = sanitizeProjectId(projectId);
+    const safeFinalStackId = sanitizeStackId(project?.destination_stack_id);
+    if (!safeFinalProjectId || !safeFinalStackId) {
+      logger.error(
+        getLogMessage(
+          'startMigration',
+          'Invalid project or destination stack identifier; cannot create log file path.',
+          { projectId, destinationStackId: project?.destination_stack_id }
+        )
+      );
+      throw new BadRequestError(
+        'Invalid project or destination stack identifier; cannot create log file path.'
+      );
+    }
     const loggerPath = path.join(
-      process.cwd(),
-      'logs',
-      projectId,
-      `${project?.destination_stack_id}.log`
+      logsBase,
+      safeFinalProjectId,
+      `${safeFinalStackId}.log`
     );
+    assertResolvedPathUnderBase(logsBase, loggerPath);
     const message = getLogMessage(
       'start Migration',
       'Starting Migration...',
@@ -815,10 +869,26 @@ const startMigration = async (req: Request): Promise<any> => {
 
     await copyLogsToStack(project?.destination_stack_id, loggerPath);
 
+    // Clear any stale entries from a previous run before re-transforming, so orphaned
+    // chunk files cannot clobber this run's entry data during the update step.
+    clearStaleEntries(project?.destination_stack_id, loggerPath);
+
+    // fieldAttacher uses destinationStackId as a path segment when writing content-type
+    // files. Confirm the sanitized stack id resolves inside the migration-data base before
+    // passing it in, so request-derived input cannot escape via path traversal.
+    const finalMigrationDataBase = path.resolve(
+      process.cwd(),
+      MIGRATION_DATA_CONFIG.DATA
+    );
+    assertResolvedPathUnderBase(
+      finalMigrationDataBase,
+      path.join(finalMigrationDataBase, safeFinalStackId)
+    );
+
     const contentTypes = await fieldAttacher({
       orgId,
-      projectId,
-      destinationStackId: project?.destination_stack_id,
+      projectId: safeFinalProjectId,
+      destinationStackId: safeFinalStackId,
       region,
       user_id,
       is_sso,
@@ -1062,6 +1132,117 @@ const startMigration = async (req: Request): Promise<any> => {
       default:
         break;
     }
+    await ProjectModelLowdb.read();
+    const projectData = ProjectModelLowdb.chain
+      .get("projects")
+      .find({ id: projectId })
+      .value();
+    const iteration = projectData?.iteration || 1;
+    let configFilePath: string | null = null;
+    let assetUpdates: AssetUpdate[] = [];
+    let safeDeltaMigrationLogPath: string | undefined;
+    const destinationStackId = project?.destination_stack_id;
+
+    const safeStackForAssets = sanitizeStackId(project?.destination_stack_id);
+    if (!safeStackForAssets) {
+      await customLogger(projectId, destinationStackId, 'error', 'Invalid destination stack id; cannot load assets index.');
+      console.error(
+        'Invalid destination stack id; cannot load assets index.',
+      );
+      return;
+    }
+    const migrationDataBase = path.resolve(
+      process.cwd(),
+      MIGRATION_DATA_CONFIG.DATA,
+    );
+    const assetsDir = path.join(
+      migrationDataBase,
+      safeStackForAssets,
+      MIGRATION_DATA_CONFIG.ASSETS_DIR_NAME,
+    );
+    const indexPath = path.join(
+      assetsDir,
+      MIGRATION_DATA_CONFIG.ASSETS_SCHEMA_FILE,
+    );
+
+    let indexData: Record<string, any>;
+    try {
+      assertResolvedPathUnderBase(migrationDataBase, indexPath);
+    } catch {
+      console.error(
+        'Assets index path is outside the allowed migration-data directory.',
+      );
+      return;
+    }
+
+    try {
+      const stats = await fsPromises.lstat(indexPath).catch(() => null);
+      if (!stats || stats.isSymbolicLink() || !stats.isFile()) {
+        console.error(
+          `Assets index not found or not a regular file at ${indexPath}`,
+        );
+        return;
+      }
+
+      const canonicalIndexPath = await fsPromises.realpath(indexPath);
+      try {
+        assertResolvedPathUnderBase(migrationDataBase, canonicalIndexPath);
+      } catch {
+          await customLogger(projectId, destinationStackId, 'error', 'Assets index resolves outside the allowed migration-data directory.');
+        return;
+      }
+
+      const raw = await fsPromises.readFile(canonicalIndexPath, 'utf-8');
+      if (!raw?.trim()) {
+        await customLogger(projectId, destinationStackId, 'error', 'Assets index.json is empty.');
+        console.error(`Assets index.json is empty at ${indexPath}`);
+        return;
+      }
+      indexData = JSON.parse(raw);
+    } catch (error) {
+      await customLogger(projectId, destinationStackId, 'error', `Failed to read or parse assets index.json: ${error instanceof Error ? error.message : String(error)}`);
+      console.error(
+        `Failed to read or parse assets index.json at ${indexPath}:`,
+        error instanceof Error ? error.message : String(error),
+      );
+      return;
+    }
+
+    const deltaLogsBase = path.resolve(process.cwd(), 'logs');
+    const safePid = sanitizeProjectId(projectId);
+    const safeStack = sanitizeStackId(project?.destination_stack_id);
+    if (safePid && safeStack) {
+      const candidate = path.join(deltaLogsBase, safePid, `${safeStack}.log`);
+      try {
+        assertResolvedPathUnderBase(deltaLogsBase, candidate);
+        safeDeltaMigrationLogPath = candidate;
+      } catch {
+        safeDeltaMigrationLogPath = undefined;
+      }
+    }
+
+    // projectId is HTTP-derived and gets interpolated into database/<projectId>/...
+    // paths below; the resulting config file is later read with fs.readFileSync.
+    // Sanitize once and bail on invalid input so a traversal value (e.g. "../../etc")
+    // can never reach the filesystem. sanitizeProjectId rebuilds the value
+    // char-by-char from an allowlist, which breaks the taint chain.
+    if (!safePid) {
+      await customLogger(projectId, destinationStackId, 'error', 'Invalid project id; skipping delta asset/entry processing.');
+      return;
+    }
+
+    saveAssetMetadata(indexData, safePid, iteration, safeDeltaMigrationLogPath);
+
+    if (iteration > 1) {
+      assetUpdates = await removeExistingAssets(safePid, safeDeltaMigrationLogPath);
+      configFilePath = await removeEntriesFromDatabase(
+        safePid,
+        safeDeltaMigrationLogPath
+      );
+      await customLogger(projectId, destinationStackId, 'info', `Config file generated at ${configFilePath}`);
+      console.info('Config file written to:', configFilePath);
+      }
+
     await utilsCli?.runCli(
       region,
       user_id,
@@ -1070,6 +1251,167 @@ const startMigration = async (req: Request): Promise<any> => {
       false,
       loggerPath
     );
+
+    // Make sure an update config exists when there are asset updates but no
+    // entry updates, so the asset-replace step still runs.
+    if (!configFilePath && assetUpdates.length) {
+      configFilePath = ensureUpdateConfigFile(safePid, iteration);
+    }
+
+    // Tracks whether updateEntryCli actually succeeded, so recordDeltaMigratedLocales and
+    // the terminal marker below reflect what really happened rather than assuming success.
+    let updateEntryCliFailed = false;
+
+    if (configFilePath) {
+      enrichConfigWithAssetMapping(
+        configFilePath,
+        safePid,
+        iteration,
+        safeDeltaMigrationLogPath
+      );
+      enrichConfigWithEntryMapping(
+        configFilePath,
+        safePid,
+        iteration,
+        safeDeltaMigrationLogPath
+      );
+      enrichConfigWithAssetUpdates(
+        configFilePath,
+        assetUpdates,
+        safeDeltaMigrationLogPath
+      );
+      try {
+        await utilsUpdateCli?.updateEntryCli(
+          region,
+          user_id,
+          project?.destination_stack_id,
+          safeDeltaMigrationLogPath || '',
+          configFilePath
+        );
+      } catch (error) {
+        // updateEntryCli now rethrows instead of swallowing (see
+        // updateEntryCli.service.ts) — catch it here specifically so a failure can't skip
+        // the terminal-marker write below and leave the UI stuck, while still preventing
+        // recordDeltaMigratedLocales from running on a run that didn't actually succeed.
+        updateEntryCliFailed = true;
+        await customLogger(
+          projectId,
+          destinationStackId,
+          'error',
+          `Entry update/localize CLI failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+
+      // Record every locale that ACTUALLY ran this iteration, AFTER the update/localize CLI
+      // resolves — moved out of runCli.service.ts because the previous position recorded
+      // locales before this step wrote them. Skipped entirely when the update CLI failed:
+      // recording it anyway would mark locales migrated that were never actually localized,
+      // silently skipping them on every future restart.
+      if (!updateEntryCliFailed) {
+        await recordDeltaMigratedLocales(
+          projectId,
+          safePid,
+          iteration,
+          project,
+          destinationStackId,
+          configFilePath,
+        );
+      }
+    }
+    else{
+      await customLogger(projectId, destinationStackId, 'warn', 'No config file generated for delta migration; skipping update CLI step.');
+      // No update CLI ran (nothing to localize/update this iteration), but runCli's bulk
+      // import above may still have created brand-new locales/entries. Record those too —
+      // otherwise this locale never appears in migrated_locales, isFullMigrationForLocale
+      // keeps returning true for it, and every later restart re-routes its entries through
+      // the localize path forever (same failure class this PR fixes via other triggers).
+      await recordDeltaMigratedLocales(
+        projectId,
+        safePid,
+        iteration,
+        project,
+        destinationStackId,
+        null,
+      );
+    }
+
+    // Guaranteed terminal signal for the delta path, written unconditionally regardless of
+    // which branch above ran, so the user never gets stuck on Execution Logs forever with no
+    // signal either way. MigrationLogViewer.tsx requires exactly 'Entry Update Process
+    // Completed' on iteration > 1 to leave the execution-logs spinner and show success — but
+    // it now also recognizes 'Entry Update Process Failed' as an equally terminal (but
+    // failing) signal, mirroring runCli.service.ts's non-delta 'Migration Process Failed'.
+    // Reflects updateEntryCliFailed (set above) rather than assuming success, since
+    // updateEntryCli no longer swallows its own failures.
+    if (safeDeltaMigrationLogPath) {
+      try {
+        const terminalLogEntry = {
+          level: updateEntryCliFailed ? 'error' : 'info',
+          message: updateEntryCliFailed ? 'Entry Update Process Failed' : 'Entry Update Process Completed',
+          methodName: 'startMigration',
+          timestamp: new Date().toISOString(),
+        };
+        fs.appendFileSync(safeDeltaMigrationLogPath, JSON.stringify(terminalLogEntry) + '\n');
+      } catch (err) {
+        console.error('Failed to write delta completion marker:', err);
+      }
+    }
+  }
+};
+
+/**
+ * Records every locale that actually ran in this delta iteration — union of master
+ * locale, locales present in the update config (entries the update CLI just localized),
+ * and locales present in this iteration's uid-mapper `entryByLocale` (brand-new entries
+ * created by runCli's bulk import, which never appear in the update config since they
+ * have no prior csEntryUid to localize).
+ */
+const recordDeltaMigratedLocales = async (
+  projectId: string,
+  safePid: string,
+  iteration: number,
+  project: any,
+  destinationStackId: string,
+  configFilePath: string | null,
+): Promise<void> => {
+  try {
+    const dbBase = path.resolve(process.cwd(), DATABASE_FILES.DIRECTORY);
+    let updateConfig: Record<string, any> | null = null;
+    if (configFilePath) {
+      try {
+        // configFilePath came from removeEntriesFromDatabase / ensureUpdateConfigFile
+        // (path.join'd against safePid + iteration) — re-assert it resolves under the
+        // database dir before reading, so Snyk sees an explicit sink check.
+        assertResolvedPathUnderBase(dbBase, configFilePath);
+        updateConfig = JSON.parse(fs.readFileSync(configFilePath, 'utf-8'));
+      } catch (err) {
+        updateConfig = null;
+        await customLogger(projectId, destinationStackId, 'warn', `Failed to read update config for locale recording: ${(err as Error)?.message}`);
+      }
+    }
+    let entryByLocaleKeys: string[] = [];
+    try {
+      // Read via the lowdb model rather than raw fs — the same read path
+      // used by writeUidMapping / writePerLocaleEntryUidMapping. Keeps the
+      // taint out of a direct readFileSync sink so Snyk's SAST stays clean.
+      const UidMapperModelLowdb = getUidMapperDb(safePid, iteration);
+      await UidMapperModelLowdb.read();
+      entryByLocaleKeys = Object.keys(
+        (UidMapperModelLowdb.data as any)?.entryByLocale ?? {}
+      );
+    } catch (err) {
+      await customLogger(projectId, destinationStackId, 'warn', `Failed to read uid-mapper for locale recording: ${(err as Error)?.message}`);
+    }
+    const ranLocales = Array.from(
+      new Set([
+        ...Object.keys(project?.master_locale ?? {}),
+        ...extractLocalesFromUpdateConfig(updateConfig),
+        ...entryByLocaleKeys,
+      ]),
+    );
+    await recordMigratedLocales(projectId, ranLocales);
+  } catch (err) {
+    await customLogger(projectId, destinationStackId, 'warn', `Failed to record migrated locales: ${(err as Error)?.message}`);
   }
 };
 const getAuditData = async (req: Request): Promise<any> => {
@@ -1514,6 +1856,54 @@ export const updateLocaleMapper = async (req: Request) => {
   }
 };
 
+const restartMigration = async (req: Request): Promise<any> => {
+  const { orgId, projectId } = req?.params ?? {};
+  const safeProjectId = sanitizeProjectId(projectId);
+  if (safeProjectId === null) {
+    throw new BadRequestError('Invalid projectId');
+  }
+
+  const safeOrgId = sanitizeOrgId(orgId);
+  if (safeOrgId === null) {
+    throw new BadRequestError('Invalid orgId');
+  }
+  await ProjectModelLowdb.read();
+  const projectIndex = ProjectModelLowdb.chain
+    .get("projects")
+    .findIndex({ id: safeProjectId, org_id: safeOrgId })
+    .value();
+  console.info('projectIndex', projectIndex);
+  if (projectIndex > -1) {
+    try {
+      await ProjectModelLowdb.update((data: any) => {
+      data.projects[projectIndex].migration_execution = false;
+      data.projects[projectIndex].isMigrationCompleted = false;
+      data.projects[projectIndex].isMigrationStarted = false;
+      data.projects[projectIndex].current_step = 1;
+      data.projects[projectIndex].status = 0;
+      data.projects[projectIndex].legacy_cms = {
+        ...data.projects[projectIndex].legacy_cms,
+        is_fileValid: false,
+      };
+      data.projects[projectIndex].iteration = 1 + (data.projects[projectIndex].iteration || 0);
+      data.projects[projectIndex].updated_at = new Date().toISOString();
+    });
+    } catch (error) {
+      console.error('Error updating project for migration restart:', error);
+      throw new ExceptionFunction(
+        HTTP_TEXTS?.INTERNAL_ERROR,
+        HTTP_CODES?.SERVER_ERROR
+      );
+    }
+  } else {
+    throw new NotFoundError(HTTP_TEXTS?.PROJECT_NOT_FOUND);
+  }
+  return {
+    status: HTTP_CODES?.OK,
+    message: "Migration restarted successfully",
+  };
+};
+
 export const migrationService = {
   createTestStack,
   deleteTestStack,
@@ -1523,4 +1913,5 @@ export const migrationService = {
   createSourceLocales,
   updateLocaleMapper,
   getAuditData,
+  restartMigration
 };

@@ -118,14 +118,15 @@ describe('utilities/constants', () => {
     expect(STATUS_ICON_Mapping['1']).toBe('CheckedCircle');
     expect(STATUS_ICON_Mapping['2']).toBe('SuccessInverted');
     expect(STATUS_ICON_Mapping['3']).toBe('ErrorInverted');
+    expect(Object.keys(STATUS_ICON_Mapping).sort()).toEqual(['1', '2', '3']);
   });
 
   it('should export VALIDATION_DOCUMENTATION_URL', () => {
-    expect(VALIDATION_DOCUMENTATION_URL.sitecore).toContain('sitecore.pdf');
-    expect(VALIDATION_DOCUMENTATION_URL.contentful).toContain('contentful.pdf');
-    expect(VALIDATION_DOCUMENTATION_URL.wordpress).toBe('');
-    expect(VALIDATION_DOCUMENTATION_URL.drupal).toContain('Drupal.pdf');
-    expect(VALIDATION_DOCUMENTATION_URL.aem).toContain('AEM');
+    expect(VALIDATION_DOCUMENTATION_URL.sitecore).toContain('Sitecore_Data_Requirements_Documentation.pdf');
+    expect(VALIDATION_DOCUMENTATION_URL.contentful).toContain('Contentful_Data_Requirements_Documentation.pdf');
+    expect(VALIDATION_DOCUMENTATION_URL.wordpress).toContain('Wordpress_Data_Requirements_Documentation.pdf');
+    expect(VALIDATION_DOCUMENTATION_URL.drupal).toContain('Drupal_Data_Requirements_Documentation.pdf');
+    expect(VALIDATION_DOCUMENTATION_URL.aem).toContain('AEM_Data_Requirements_Documentation.pdf');
   });
 
   it('should export auditLogsConstants', () => {

@@ -23,7 +23,8 @@ import {
   getExistingGlobalFields,
   startMigration,
   updateMigrationKey,
-  updateLocaleMapper
+  updateLocaleMapper,
+  restartMigration
 } from '../../services/api/migration.service';
 import { getCMSDataFromFile } from '../../cmsData/cmsSelector';
 
@@ -57,6 +58,7 @@ import HorizontalStepper from '../../components/Stepper/HorizontalStepper/Horizo
 import LegacyCms from '../../components/LegacyCms';
 import DestinationStackComponent from '../../components/DestinationStack';
 import ContentMapper from '../../components/ContentMapper';
+import EntryAssetMapper from '../../components/ContentMapper/entryAssetMapper';
 import TestMigration from '../../components/TestMigration';
 import MigrationExecution from '../../components/MigrationExecution';
 import SaveChangesModal from '../../components/Common/SaveChangesModal';
@@ -114,6 +116,11 @@ const Migration = () => {
 
   const saveRef = useRef<ContentTypeSaveHandles>(null);
   const newMigrationDataRef = useRef(newMigrationData);
+  // Keep the ref in sync with Redux so dispatches built from `ref.current` don't carry
+  // stale snapshots (e.g. pre-restart state) into later updates.
+  useEffect(() => {
+    newMigrationDataRef.current = newMigrationData;
+  }, [newMigrationData]);
 
   useEffect(() => {
     fetchData();
@@ -208,22 +215,41 @@ const Migration = () => {
       return;
     }
 
+    // Fetch project data FIRST so the side-nav is built from the authoritative iteration.
+    // On a hard reload/deep link, redux's newMigrationData.iteration is still the default (1)
+    // until this resolves — building allFlowSteps off stale redux would render the 5-step nav
+    // even for an iteration 2+ project and never recompute. fetchProjectData returns the
+    // resolved iteration so we don't depend on the async redux update landing first.
+    const resolvedIteration = await fetchProjectData();
+
+    // Delta migration: the "Map Entry" flow step only exists from iteration 2 onwards.
+    // migrationSteps.json statically lists the 6-step (delta) layout, so on iteration 1 we
+    // drop the Map Entry step and renumber the steps after it so the side-nav names stay in
+    // sync with the 5-step createStepper() flow.
+    const iteration = resolvedIteration ?? newMigrationData?.iteration ?? 1;
+    const allFlowSteps: IFlowStep[] = validateArray(data?.all_steps)
+      ? iteration > 1
+        ? data?.all_steps
+        : data?.all_steps
+            ?.filter((step: IFlowStep) => step?.flow_id !== 'mapEntry')
+            ?.map((step: IFlowStep, index: number) => ({ ...step, name: `${index + 1}` }))
+      : data?.all_steps;
+
     //get Flow Steps and update it in APP Context
-    const currentFlowStep = validateArray(data?.all_steps)
-      ? data?.all_steps?.find((step: IFlowStep) => `${step.name}` === params?.stepId)
+    const currentFlowStep = validateArray(allFlowSteps)
+      ? allFlowSteps?.find((step: IFlowStep) => `${step.name}` === params?.stepId)
       : DEFAULT_IFLOWSTEP;
 
     dispatch(
       updateMigrationData({
-        allFlowSteps: data?.all_steps,
+        allFlowSteps: allFlowSteps,
         currentFlowStep: currentFlowStep,
         migration_steps_heading: data?.migration_steps_heading,
         settings: data?.settings
       })
     );
 
-    await fetchProjectData();
-    const stepIndex = data?.all_steps?.findIndex(
+    const stepIndex = allFlowSteps?.findIndex(
       (step: IFlowStep) => `${step?.name}` === params?.stepId
     );
     setCurrentStepIndex(stepIndex !== -1 ? stepIndex : 0);
@@ -295,7 +321,7 @@ const Migration = () => {
   /**
    * Fetch the project data
    */
-  const fetchProjectData = async () => {
+  const fetchProjectData = async (): Promise<number | undefined> => {
   if (isEmptyString(selectedOrganisation?.value) || isEmptyString(params?.projectId)) return;
   setIsProjectMapper(true);
   const migrationData = await getMigrationData(selectedOrganisation?.value, params?.projectId ?? '');
@@ -470,10 +496,15 @@ const Migration = () => {
       isprojectMapped: false,
       project_current_step: projectData?.current_step,
       isContentMapperGenerated: projectData?.content_mapper?.length > 0,
+      iteration: projectData?.iteration ?? 1,
     };
 
     dispatch(updateNewMigrationData(projectMapper));
     setIsProjectMapper(false);
+
+    // Return the authoritative iteration so the caller can build the side-nav without waiting
+    // for the redux update above to land.
+    return projectData?.iteration ?? 1;
   };
 
   /**
@@ -483,6 +514,11 @@ const Migration = () => {
     projectData: MigrationResponse,
     handleStepChange: (currentStep: number) => void
   ) => {
+    // Delta migration: the "Map Entry" step (and the 6-step flow) only exists from iteration 2
+    // onwards. Iteration 1 is the original 5-step flow with no entry mapping.
+    const iteration = projectData?.iteration ?? newMigrationData?.iteration ?? 1;
+    const isDeltaIteration = iteration > 1;
+
     const steps = [
       {
         data: (
@@ -512,14 +548,24 @@ const Migration = () => {
         id: '3',
         title: 'Map Content Fields'
       },
+      // Map Entry only from iteration 2+
+      ...(isDeltaIteration
+        ? [
+            {
+              data: <EntryAssetMapper handleStepChange={handleStepChange} />,
+              id: '4',
+              title: 'Map Entry'
+            }
+          ]
+        : []),
       {
         data: <TestMigration />,
-        id: '4',
+        id: isDeltaIteration ? '5' : '4',
         title: 'Run Test Migration'
       },
       {
         data: <MigrationExecution handleStepChange={handleStepChange} />,
-        id: '5',
+        id: isDeltaIteration ? '6' : '5',
         title: 'Execute Migration'
       }
     ];
@@ -611,17 +657,45 @@ const Migration = () => {
 
       if (res?.status === 200) {
         setIsLoading(false);
-        // Check if stack is already selected
-        if (newMigrationData?.destination_stack?.selectedStack?.value) {
+        // On a restart (iteration > 1) we must NOT skip Step 2 — that's where the user
+        // can review/adjust locale mapping (e.g. add a new locale before a delta run).
+        const isRestart = (newMigrationData?.iteration ?? 1) > 1;
+        // Also require every source locale to have a filled mapping before we skip Step 2.
+        // Step 2 is where BOTH the destination stack AND per-locale mappings get configured;
+        // a project where the stack is chosen but some source locales are still unmapped
+        // (e.g. multi-locale source with only master mapped so far) needs a Step 2 visit to
+        // finish the mapping — the earlier `selectedStack.value` alone was too permissive
+        // and could skip users past locale mapping they hadn't completed yet.
+        const savedMapping = newMigrationData?.destination_stack?.localeMapping || {};
+        const sourceLocales: string[] = newMigrationData?.destination_stack?.sourceLocale ?? [];
+        const sourceLocaleSet = new Set(sourceLocales);
+        const mappedSourceValues = new Set(
+          Object.entries(savedMapping)
+            .filter(([k]) => k && k.trim() && k !== CS_ENTRIES.UNMAPPED_LOCALE_KEY && !sourceLocaleSet.has(k))
+            .map(([, v]) => v)
+            .filter((v): v is string => typeof v === 'string' && v.length > 0)
+        );
+        const allSourceLocalesMapped =
+          sourceLocales.length > 0 && sourceLocales.every((loc: string) => mappedSourceValues.has(loc));
+        // Otherwise, if a stack is already chosen AND every locale is mapped, we can jump
+        // straight to Step 3.
+        if (
+          !isRestart &&
+          newMigrationData?.destination_stack?.selectedStack?.value &&
+          allSourceLocalesMapped
+        ) {
           const url = `/projects/${projectId}/migration/steps/3`;
-
+          // Bump current_step a second time so backend lands on Step 3 (Content Mapping)
+          // — we're skipping Step 2 because the destination stack is already configured.
           await updateCurrentStepData(selectedOrganisation?.value, projectId);
 
           handleStepChange(2);
           navigate(url, { replace: true });
         } else {
+          // Going to Step 2 — backend was already advanced once above (Step 1 → 2). Do NOT
+          // bump again, otherwise current_step ends up at 3 and the `project_current_step > 2`
+          // gate on Step 2's stack/locale/Add-Language buttons would disable everything.
           const url = `/projects/${projectId}/migration/steps/2`;
-          await updateCurrentStepData(selectedOrganisation?.value, projectId);
 
           handleStepChange(1);
           navigate(url, { replace: true });
@@ -775,19 +849,31 @@ const Migration = () => {
         }
       });
     } else {
-
-      const res = await updateCurrentStepData(selectedOrganisation.value, projectId);
-        setIsLoading(false);
-        event.preventDefault();
-        handleStepChange(3);
-        const url = `/projects/${projectId}/migration/steps/4`;
-        navigate(url, { replace: true });
-
+      await updateCurrentStepData(selectedOrganisation.value, projectId);
+      setIsLoading(false);
+      event?.preventDefault?.();
+      handleStepChange(3);
+      const url = `/projects/${projectId}/migration/steps/4`;
+      navigate(url, { replace: true });
     }
   };
 
   /**
-   * Calls when click Continue button on Test Migration step and handles to proceed to Migration Execution
+   * Calls when click Continue button on Map Entry step (delta iteration only) and handles to
+   * proceed to Test Migration. Map Entry is step 4 (index 3), Test Migration is step 5 (index 4).
+   */
+  const handleOnClickMapEntry = async () => {
+    setIsLoading(false);
+    await updateCurrentStepData(selectedOrganisation.value, projectId);
+    handleStepChange(4);
+    const url = `/projects/${projectId}/migration/steps/5`;
+    navigate(url, { replace: true });
+  };
+
+  /**
+   * Calls when click Continue button on Test Migration step and handles to proceed to Migration Execution.
+   * Delta migration: Test Migration is step 5 / index 4 on iteration 2+ (Execute is step 6 / index 5),
+   * but step 4 / index 3 on iteration 1 (Execute is step 5 / index 4).
    */
   const handleOnClickTestMigration = async () => {
     setIsLoading(false);
@@ -796,8 +882,10 @@ const Migration = () => {
 
     const res = await updateCurrentStepData(selectedOrganisation.value, projectId);
     //if (res?.status === 200) {
-      handleStepChange(4);
-      const url = `/projects/${projectId}/migration/steps/5`;
+      const isDeltaIteration = (newMigrationData?.iteration ?? 1) > 1;
+      const executeStepIndex = isDeltaIteration ? 5 : 4;
+      handleStepChange(executeStepIndex);
+      const url = `/projects/${projectId}/migration/steps/${executeStepIndex + 1}`;
       navigate(url, { replace: true });
     //}
   };
@@ -808,39 +896,111 @@ const Migration = () => {
   const handleOnClickMigrationExecution = async () => {
     setIsLoading(true);
 
-    try {
-      const migrationRes = await startMigration(
-        newMigrationData?.destination_stack?.selectedOrg?.value,
-        projectId
-      );
+    if (newMigrationData?.stepValue !== 'Restart Migration') {
+      // Disable the Start Migration button immediately on click; keep it disabled on success
+      // (migration is now running) and only re-enable it if the API call fails.
+      setDisableMigration(true);
+      try {
+        const migrationRes = await startMigration(
+          newMigrationData?.destination_stack?.selectedOrg?.value,
+          projectId
+        );
 
-      if (migrationRes?.status === 200) {
-        setIsLoading(false);
-        setDisableMigration(true);
-        const newMigrationDataObj: INewMigration = {
-          ...newMigrationData,
-          migration_execution: {
-            ...newMigrationData?.migration_execution,
-            migrationStarted: true
-          }
-        };
-        dispatch(updateNewMigrationData(newMigrationDataObj));
+        if (migrationRes?.status === 200) {
+          // Explicitly clear migrationCompleted here — otherwise a stale flag carried over
+          // from iter 1 (via fetchProjectData rehydration) leaves the completion view rendered
+          // on iter 2 until the next state change.
+          const newMigrationDataObj: INewMigration = {
+            ...newMigrationData,
+            migration_execution: {
+              ...newMigrationData?.migration_execution,
+              migrationStarted: true,
+              migrationCompleted: false
+            }
+          };
+          dispatch(updateNewMigrationData(newMigrationDataObj));
 
+          Notification({
+            notificationContent: { text: 'Migration Execution process started' },
+            notificationProps: {
+              position: 'bottom-center',
+              hideProgressBar: true
+            },
+            type: 'message'
+          });
+        } else {
+          setDisableMigration(false);
+          Notification({
+            notificationContent: {
+              text: migrationRes?.data?.error?.message || 'Failed to start migration'
+            },
+            type: 'error'
+          });
+        }
+      } catch (error) {
+        console.error(error);
+        setDisableMigration(false);
         Notification({
-          notificationContent: { text: 'Migration Execution process started' },
-          notificationProps: {
-            position: 'bottom-center',
-            hideProgressBar: true
-          },
-          type: 'message'
+          notificationContent: { text: 'Failed to start migration' },
+          type: 'error'
         });
+      } finally {
+        setIsLoading(false);
       }
-    } catch (error) {
-      // return error;
-      console.error(error);
+    } else {
+      await handleRestartMigration();
+      setIsLoading(false);
     }
   };
 
+  const handleRestartMigration = async () => {
+    // Reset the locally-tracked "Start Migration in flight" flag from any prior run, otherwise
+    // MigrationFlowHeader receives finalExecutionStarted=true and disables Save and Continue
+    // on Step 1 (via isMigrationInProgress) until the user refreshes.
+    setDisableMigration(false);
+    const newMigrationDataObj: INewMigration = {
+      ...newMigrationData,
+      legacy_cms: {
+        ...newMigrationData?.legacy_cms,
+        projectStatus: 0,
+        currentStep: 1,
+        uploadedFile: {
+          ...newMigrationData?.legacy_cms?.uploadedFile,
+          isValidated: false
+        }
+      },
+      migration_execution: {
+        ...newMigrationData?.migration_execution,
+        migrationStarted: false,
+        migrationCompleted: false
+      },
+      project_current_step: 1,
+      iteration: newMigrationData?.iteration ? newMigrationData?.iteration + 1 : 1
+    };
+    dispatch(updateNewMigrationData(newMigrationDataObj));
+    try {
+      const res = await restartMigration(selectedOrganisation?.value, projectId);
+      if (res?.status === 200) {
+        Notification({
+          notificationContent: { text: 'Migration restarted successfully' },
+          type: 'success'
+        });
+        navigate(`/projects/${projectId}/migration/steps/1`);
+      } else {
+        Notification({
+          notificationContent: { text: 'Failed to restart migration' },
+          type: 'error'
+        });
+      }
+    } catch (error) {
+      console.error(error);
+      Notification({
+        notificationContent: { text: 'Failed to restart migration' },
+        type: 'error'
+      });
+    }
+  };
+  
   /**
    * Once Save Changes Modal is shown, Change the dropdown state to false and store in rdux
    */
@@ -853,10 +1013,15 @@ const Migration = () => {
     dispatch(updateNewMigrationData(newMigrationDataObj));
   };
 
+  // CTA handlers indexed by step position. The Map Entry step (and its handler) only exists from
+  // iteration 2 onwards, so it is inserted between Content Mapper and Test Migration only then —
+  // keeping this array aligned with the iteration-aware createStepper() flow.
+  const isDeltaIteration = (newMigrationData?.iteration ?? 1) > 1;
   const handleOnClickFunctions = [
     handleOnClickLegacyCms,
     handleOnClickDestinationStack,
     handleOnClickContentMapper,
+    ...(isDeltaIteration ? [handleOnClickMapEntry] : []),
     handleOnClickTestMigration,
     handleOnClickMigrationExecution
   ];
