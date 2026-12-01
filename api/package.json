@@ -40,7 +40,7 @@
     "@wordpress/block-serialization-default-parser": "^5.46.0",
     "adm-zip": "^0.5.17",
     "archiver": "^8.0.0",
-    "axios": "^1.16.0",
+    "axios": "^1.20.0",
     "cheerio": "^1.2.0",
     "chokidar": "^3.6.0",
     "cors": "^2.8.5",
@@ -59,7 +59,7 @@
     "lodash": "^4.18.1",
     "lowdb": "^7.0.1",
     "mkdirp": "^3.0.1",
-    "multer": "^2.2.0",
+    "multer": "^2.5.0",
     "mysql2": "^3.16.2",
     "p-limit": "^6.2.0",
     "php-serialize": "^5.1.3",
@@ -98,9 +98,9 @@
   },
   "overrides": {
     "@contentstack/cli-utilities": {
-      "axios": ">=1.15.0"
+      "axios": ">=1.20.0"
     },
-    "qs": ">=6.14.2",
+    "qs": ">=6.16.1",
     "tmp": ">=0.2.4",
     "minimatch": ">=10.2.3",
     "ajv": ">=8.18.0",
@@ -111,7 +111,13 @@
     "undici": ">=7.24.0",
     "npm": ">=11.17.0",
     "fast-uri": ">=4.1.1",
-    "brace-expansion": ">=5.0.9"
+    "brace-expansion": ">=5.0.9",
+    "@contentstack/json-rte-serializer@<3": {
+      "uuid": "^11.1.1"
+    },
+    "@wordpress/components@<28": {
+      "uuid": "^11.1.1"
+    }
   },
   "keywords": []
 }

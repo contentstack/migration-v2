@@ -190,3 +190,14 @@ fileignoreconfig:
 - filename: ui/src/pages/Login/index.tsx
   checksum: 213c6441dc87d82ce6b97679d457ae56c6e40ef13a89bddd4f21afcf566b5576
 version: "1.0"
+
+fileignoreconfig:
+- filename: package-lock.json
+  checksum: 46cfa193bd7d92a925c64841837395a4ba9ed0e71137e46e5ef3fa4c5fc8cd76
+- filename: ui/package-lock.json
+  checksum: c841d1796b8e5808900abe4170b0aa751b125958b8f788abc02d0d7626b83f37
+- filename: upload-api/package-lock.json
+  checksum: 701d403f53bc14a4b0033b08a122c2cf70fc63ed454ad0780d0790a925f25944
+- filename: api/package-lock.json
+  checksum: 2e20b592e97e368b52f171c5f5aa7045bf8837c30625cc8f34303975de38c3bb
+version: "1.0"
