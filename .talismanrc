@@ -192,19 +192,8 @@ fileignoreconfig:
 version: "1.0"
 
 fileignoreconfig:
-- filename: package-lock.json
-  checksum: 46cfa193bd7d92a925c64841837395a4ba9ed0e71137e46e5ef3fa4c5fc8cd76
-- filename: ui/package-lock.json
-  checksum: c841d1796b8e5808900abe4170b0aa751b125958b8f788abc02d0d7626b83f37
-- filename: upload-api/package-lock.json
-  checksum: 701d403f53bc14a4b0033b08a122c2cf70fc63ed454ad0780d0790a925f25944
-- filename: api/package-lock.json
-  checksum: 2e20b592e97e368b52f171c5f5aa7045bf8837c30625cc8f34303975de38c3bb
-version: "1.0"
-
-fileignoreconfig:
-- filename: upload-api/package-lock.json
-  checksum: 8725f5f2c81c3ca30b572cebc750f29b50e858d9e4b980e43f672d3d059c3cd4
-- filename: api/package-lock.json
-  checksum: c696a94e4a110bad39a59d72b2946ac54763cbecf37977085bf17009a61005dc
+- filename: upload-api/scripts/build-migrations.js
+  checksum: 53a98da2d1e14e223d6e040495d68e9f445f271ce051a844649f5d1e6bdfa28b
+- filename: index.js
+  checksum: 79c9bdec6f99459d6630724d00d1c706a2ff264f342bf0d376ec2b2d5d50fd72
 version: "1.0"
