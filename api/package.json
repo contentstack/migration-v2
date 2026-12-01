@@ -110,7 +110,7 @@
     "@tootallnate/once": ">=3.0.1",
     "undici": ">=7.24.0",
     "npm": ">=11.17.0",
-    "fast-uri": ">=4.1.1",
+    "fast-uri": ">=4.2.3",
     "brace-expansion": ">=5.0.9",
     "@contentstack/json-rte-serializer@<3": {
       "uuid": "^11.1.1"
