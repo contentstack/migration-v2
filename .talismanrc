@@ -201,3 +201,10 @@ fileignoreconfig:
 - filename: api/package-lock.json
   checksum: 2e20b592e97e368b52f171c5f5aa7045bf8837c30625cc8f34303975de38c3bb
 version: "1.0"
+
+fileignoreconfig:
+- filename: upload-api/package-lock.json
+  checksum: 8725f5f2c81c3ca30b572cebc750f29b50e858d9e4b980e43f672d3d059c3cd4
+- filename: api/package-lock.json
+  checksum: c696a94e4a110bad39a59d72b2946ac54763cbecf37977085bf17009a61005dc
+version: "1.0"
