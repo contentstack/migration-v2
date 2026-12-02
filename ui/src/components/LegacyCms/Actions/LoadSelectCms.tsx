@@ -9,7 +9,7 @@ import { getConfig } from '../../../services/api/upload.service';
 import { isEmptyString, validateArray } from '../../../utilities/functions';
 
 // Interface
-import { defaultCardType, ICardType } from '../../../components/Common/Card/card.interface';
+import { defaultCardType } from '../../../components/Common/Card/card.interface';
 import { DEFAULT_CMS_TYPE, ICMSType, INewMigration } from '../../../context/app/app.interface';
 
 // Components
@@ -103,22 +103,12 @@ const LoadSelectCms = (props: LoadSelectCmsProps) => {
         );
         setIsLoading(false);
 
-        const currentFormat = newMigrationData?.legacy_cms?.selectedFileFormat?.title;
-        
         // Check if filter returned any results
         if (filteredCmsData?.length > 0) {
-          filteredCmsData?.forEach((data: ICMSType) => {
-            // Check if filter returned any results and if the file format is not the same as the current format
-            if (data?.allowed_file_formats?.some((format: ICardType) => format?.fileformat_id?.toLowerCase() !== currentFormat?.toLowerCase())) {
-              setIsError(true);
-              setErrorMessage('Current file format is not supported for this CMS. Please add the correct CMS');
-              setCmsData(filteredCmsData);
-            } else if (data?.allowed_file_formats?.some((format: ICardType) => format?.fileformat_id?.toLowerCase() === currentFormat?.toLowerCase())) {
-              setIsError(false);
-              setErrorMessage('');
-              setCmsData(filteredCmsData);
-            }
-          });
+          // File-format compatibility is validated in LoadFileFormat, not here.
+          setIsError(false);
+          setErrorMessage('');
+          setCmsData(filteredCmsData);
         } else {
           // cmstype is not empty but no matches found
           setIsError(true);
@@ -128,9 +118,21 @@ const LoadSelectCms = (props: LoadSelectCmsProps) => {
       }
 
 
-      // Determine which CMS to set as selected
+      // Determine which CMS to set as selected.
+      // If a version is already selected (e.g. preserved across a restart / on revisit),
+      // keep it instead of wiping it back to DEFAULT_CMS_TYPE. Only auto-pick when there's
+      // a single matching version, and only fall back to default when nothing is selected.
       let finalSelectedCard: ICMSType | undefined;
-      if (filteredCmsData?.length === 1) {
+      const existingSelectedCms = newMigrationData?.legacy_cms?.selectedCms;
+      const existingStillValid =
+        !isEmptyString(existingSelectedCms?.cms_id) &&
+        filteredCmsData?.some(
+          (cms: ICMSType) => cms?.cms_id === existingSelectedCms?.cms_id
+        );
+
+      if (existingStillValid) {
+        finalSelectedCard = existingSelectedCms;
+      } else if (filteredCmsData?.length === 1) {
         finalSelectedCard = filteredCmsData[0];
       } else {
         finalSelectedCard = DEFAULT_CMS_TYPE;
@@ -144,7 +146,12 @@ const LoadSelectCms = (props: LoadSelectCmsProps) => {
         legacy_cms: {
           ...newMigrationData?.legacy_cms,
           selectedCms: finalSelectedCard, // Include selectedCms in this dispatch
-          selectedFileFormat: filteredCmsData[0]?.allowed_file_formats?.[0],
+          // Keep the file format in sync with the resolved CMS: only preserve the existing
+          // format when the existing version is being preserved; otherwise derive it from
+          // the resolved card so we never end up with DEFAULT_CMS_TYPE + a stale format.
+          selectedFileFormat: existingStillValid
+            ? newMigrationData?.legacy_cms?.selectedFileFormat
+            : finalSelectedCard?.allowed_file_formats?.[0],
           affix: newMigrationData?.legacy_cms?.affix || 'cs', // Preserve or set default affix
           uploadedFile: {
             ...newMigrationData?.legacy_cms?.uploadedFile,

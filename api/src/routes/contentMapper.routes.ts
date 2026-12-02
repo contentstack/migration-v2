@@ -96,9 +96,54 @@ router.get(
 
 /**
  * Update content mapper
- * @route GET /:orgId/:projectId
+ * @route PATCH /:orgId/:projectId/mapper_keys
  */
 router.patch("/:orgId/:projectId/mapper_keys", asyncRouter(contentMapperController.updateContentMapper));
+
+/**
+ * Get Entry Mapping List
+ * @route GET /entryMapping/:projectId/:contentTypeId/:skip/:limit/:searchText?
+ */
+router.get(
+  "/entryMapping/:projectId/:contentTypeId/:skip/:limit/:searchText?",
+  asyncRouter(contentMapperController.getEntryMapping)
+);
+
+/**
+ * Update Entry Status
+ * @route PUT /updateEntryStatus/:projectId
+ */
+router.put(
+  "/updateEntryStatus/:projectId",
+  asyncRouter(contentMapperController.updateEntryStatus)
+);
+
+/**
+ * Get Asset Mapping List
+ * @route GET /assetMapping/:projectId/:skip/:limit/:searchText?
+ */
+router.get(
+  "/assetMapping/:projectId/:skip/:limit/:searchText?",
+  asyncRouter(contentMapperController.getAssetMapping)
+);
+
+/**
+ * Update Asset Status (toggle reuse/re-import per asset)
+ * @route PUT /updateAssetStatus/:projectId
+ */
+router.put(
+  "/updateAssetStatus/:projectId",
+  asyncRouter(contentMapperController.updateAssetStatus)
+);
+
+/**
+ * Retry downloading a single asset that failed during the last migration run
+ * @route PUT /retryAsset/:projectId/:assetUid
+ */
+router.put(
+  "/retryAsset/:projectId/:assetUid",
+  asyncRouter(contentMapperController.retryAssetDownload)
+);
 
 /**
  * Get Single Global Field data

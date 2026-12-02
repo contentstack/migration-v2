@@ -11,17 +11,72 @@ const {
   mockHttps,
   mockGetAuthToken,
   mockFindIndexValue,
-} = vi.hoisted(() => ({
-  mockProjectRead: vi.fn(),
-  mockProjectUpdate: vi.fn(),
-  mockProjectWrite: vi.fn(),
-  mockFindValue: vi.fn(),
-  mockFilterValue: vi.fn(),
-  mockGetProjectUtil: vi.fn(),
-  mockHttps: vi.fn(),
-  mockGetAuthToken: vi.fn(),
-  mockFindIndexValue: vi.fn(),
-}));
+  mockContentTypesDb,
+  mockFieldDb,
+  getContentTypesMapperDbMock,
+  getFieldMapperDbMock,
+  mockFs,
+  mockAdmZipInstance,
+  mockAdmZipCtor,
+} = vi.hoisted(() => {
+  const mockCtChainGet = vi.fn().mockReturnValue({
+    filter: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue([]) }),
+    find: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(null) }),
+    findIndex: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(-1) }),
+  });
+  const mockFieldChainGet = vi.fn().mockReturnValue({
+    filter: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue([]) }),
+    find: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(null) }),
+    findIndex: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(-1) }),
+  });
+  const mockContentTypesDb = {
+    read: vi.fn().mockResolvedValue(undefined),
+    update: vi.fn(),
+    write: vi.fn(),
+    chain: { get: mockCtChainGet },
+    data: { ContentTypesMappers: [] as unknown[] },
+  };
+  const mockFieldDb = {
+    read: vi.fn().mockResolvedValue(undefined),
+    update: vi.fn(),
+    write: vi.fn(),
+    chain: { get: mockFieldChainGet },
+    data: { field_mapper: [] as unknown[] },
+  };
+  const mockFs = {
+    existsSync: vi.fn().mockReturnValue(false),
+    mkdirSync: vi.fn(),
+    writeFileSync: vi.fn(),
+    rmSync: vi.fn(),
+  };
+  // A single shared AdmZip instance returned by the constructor so tests can
+  // configure its entries / readers per case.
+  const mockAdmZipInstance = {
+    getEntries: vi.fn().mockReturnValue([]),
+    readAsText: vi.fn().mockReturnValue('{}'),
+  };
+  const mockAdmZipCtor = vi.fn(function () {
+    return mockAdmZipInstance;
+  });
+  return {
+    mockProjectRead: vi.fn(),
+    mockProjectUpdate: vi.fn(),
+    mockProjectWrite: vi.fn(),
+    mockFindValue: vi.fn(),
+    mockFilterValue: vi.fn(),
+    mockGetProjectUtil: vi.fn(),
+    mockHttps: vi.fn(),
+    mockGetAuthToken: vi.fn(),
+    mockFindIndexValue: vi.fn(),
+    mockContentTypesDb,
+    mockFieldDb,
+    getContentTypesMapperDbMock: vi.fn(() => mockContentTypesDb),
+    getFieldMapperDbMock: vi.fn(() => mockFieldDb),
+    mockFs,
+    mockAdmZipInstance,
+    mockAdmZipCtor,
+  };
+});
 
 vi.mock('../../../src/models/project-lowdb.js', () => ({
   default: {
@@ -39,6 +94,9 @@ vi.mock('../../../src/models/project-lowdb.js', () => ({
   },
 }));
 
+vi.mock('node:fs', () => ({ default: mockFs, ...mockFs }));
+vi.mock('adm-zip', () => ({ __esModule: true, default: mockAdmZipCtor }));
+
 vi.mock('../../../src/utils/get-project.utils.js', () => ({ default: mockGetProjectUtil }));
 vi.mock('../../../src/utils/https.utils.js', () => ({ default: mockHttps }));
 vi.mock('../../../src/utils/auth.utils.js', () => ({ default: mockGetAuthToken }));
@@ -54,34 +112,11 @@ vi.mock('../../../src/config/index.js', () => ({
   },
 }));
 vi.mock('../../../src/models/contentTypesMapper-lowdb.js', () => ({
-  default: {
-    read: vi.fn().mockResolvedValue(undefined),
-    update: vi.fn(),
-    write: vi.fn(),
-    chain: {
-      get: vi.fn().mockReturnValue({
-        filter: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue([]) }),
-        find: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(null) }),
-        findIndex: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(-1) }),
-      }),
-    },
-    data: { ContentTypesMappers: [] },
-  },
+  default: getContentTypesMapperDbMock,
+  getContentTypesMapperDb: getContentTypesMapperDbMock,
 }));
 vi.mock('../../../src/models/FieldMapper.js', () => ({
-  default: {
-    read: vi.fn().mockResolvedValue(undefined),
-    update: vi.fn(),
-    write: vi.fn(),
-    chain: {
-      get: vi.fn().mockReturnValue({
-        filter: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue([]) }),
-        find: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(null) }),
-        findIndex: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(-1) }),
-      }),
-    },
-    data: { field_mapper: [] },
-  },
+  default: getFieldMapperDbMock,
 }));
 vi.mock('../../../src/services/contentMapper.service.js', () => ({
   contentMapperService: {
@@ -156,6 +191,178 @@ describe('projects.service', () => {
       await expect(
         projectService.getProject(makeReq({}, { token_payload: tokenPayload }))
       ).rejects.toThrow('Organization ID and Project ID are required');
+    });
+  });
+
+  describe('exportProject', () => {
+    it('should return the project and its database path', async () => {
+      const project = createMockProject();
+      mockGetProjectUtil.mockResolvedValue(project);
+
+      const result = await projectService.exportProject(
+        makeReq({ orgId: 'org-123', projectId: project.id }, { token_payload: tokenPayload })
+      );
+
+      expect(result.project).toEqual(project);
+      expect(result.databasePath).toContain(project.id);
+      // Scopes the lookup to the current user / org, like getProject.
+      expect(mockGetProjectUtil).toHaveBeenCalledWith(
+        project.id,
+        expect.objectContaining({ id: project.id, org_id: 'org-123', owner: 'user-123' }),
+        'exportProject'
+      );
+    });
+
+    it('should throw BadRequestError when orgId or projectId missing', async () => {
+      await expect(
+        projectService.exportProject(makeReq({ orgId: 'org-123' }, { token_payload: tokenPayload }))
+      ).rejects.toThrow('Organization ID and Project ID are required');
+    });
+
+    it('should throw BadRequestError when token_payload is missing', async () => {
+      await expect(
+        projectService.exportProject(makeReq({ orgId: 'org-123', projectId: 'p1' }, {}))
+      ).rejects.toThrow('Token payload is required');
+    });
+  });
+
+  describe('importProject', () => {
+    const oldId = 'old-project-id';
+    const makeImportReq = (fileOverride?: any) =>
+      ({
+        params: { orgId: 'org-999' },
+        body: { token_payload: tokenPayload },
+        file: fileOverride === undefined ? { buffer: Buffer.from('zip') } : fileOverride,
+      } as any);
+
+    const setupZip = (importedProject: any, extraEntries: any[] = []) => {
+      const projectEntry = { entryName: `${oldId}/project.json`, isDirectory: false };
+      mockAdmZipInstance.getEntries.mockReturnValue([projectEntry, ...extraEntries]);
+      mockAdmZipInstance.readAsText.mockImplementation((entry: any) => {
+        if (entry === projectEntry) return JSON.stringify(importedProject);
+        return entry?.__content ?? '{}';
+      });
+    };
+
+    beforeEach(() => {
+      mockProjectUpdate.mockImplementation((fn: any) => {
+        const data = { projects: [] };
+        fn(data);
+        return data;
+      });
+    });
+
+    it('should create a new project re-owned under the current user/org', async () => {
+      const imported = { id: oldId, org_id: 'OLD_ORG', owner: 'OLD_USER', name: 'Imported', current_step: 3 };
+      setupZip(imported);
+
+      const result = await projectService.importProject(makeImportReq());
+
+      expect(result.status).toBe('success');
+      expect(result.project.name).toBe('Imported');
+      expect(result.project.current_step).toBe(3);
+      // Fresh id, not the original.
+      expect(result.project.id).not.toBe(oldId);
+      expect(mockProjectUpdate).toHaveBeenCalled();
+    });
+
+    it('should extract mapper files and rewrite the old project id', async () => {
+      const imported = { id: oldId, name: 'Imported' };
+      const mapperEntry = {
+        entryName: `${oldId}/1/contentTypesMapper.json`,
+        isDirectory: false,
+        __content: `{"projectId":"${oldId}"}`,
+      };
+      setupZip(imported, [mapperEntry]);
+
+      await projectService.importProject(makeImportReq());
+
+      expect(mockFs.mkdirSync).toHaveBeenCalled();
+      expect(mockFs.writeFileSync).toHaveBeenCalledTimes(1);
+      // The written content must have the old id rewritten to the new one.
+      const written = mockFs.writeFileSync.mock.calls[0][1] as string;
+      expect(written).not.toContain(oldId);
+    });
+
+    it('should skip directory entries and the top-level project.json when copying mappers', async () => {
+      const imported = { id: oldId, name: 'Imported' };
+      const dirEntry = { entryName: `${oldId}/1/`, isDirectory: true, __content: '' };
+      setupZip(imported, [dirEntry]);
+
+      await projectService.importProject(makeImportReq());
+
+      // Only the project.json + a directory entry -> nothing copied to disk.
+      expect(mockFs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('should reject Zip Slip path traversal and not write outside the project dir', async () => {
+      const imported = { id: oldId, name: 'Imported' };
+      const evilEntry = {
+        entryName: `${oldId}/../../../../tmp/evil.json`,
+        isDirectory: false,
+        __content: '{"pwned":true}',
+      };
+      setupZip(imported, [evilEntry]);
+
+      await expect(
+        projectService.importProject(makeImportReq())
+      ).rejects.toThrow('path traversal detected');
+      // Nothing should have been written to disk for the malicious entry.
+      expect(mockFs.writeFileSync).not.toHaveBeenCalled();
+      // Partial project dir is cleaned up and no orphan record is persisted.
+      expect(mockFs.rmSync).toHaveBeenCalled();
+      expect(mockProjectUpdate).not.toHaveBeenCalled();
+    });
+
+    it('should throw BadRequestError when orgId is missing', async () => {
+      await expect(
+        projectService.importProject({ params: {}, body: { token_payload: tokenPayload }, file: { buffer: Buffer.from('z') } } as any)
+      ).rejects.toThrow('Organization ID is required');
+    });
+
+    it('should throw BadRequestError when token_payload is missing', async () => {
+      await expect(
+        projectService.importProject({ params: { orgId: 'org-999' }, body: {}, file: { buffer: Buffer.from('z') } } as any)
+      ).rejects.toThrow('Token payload is required');
+    });
+
+    it('should throw BadRequestError when no file is uploaded', async () => {
+      await expect(
+        projectService.importProject(makeImportReq(null))
+      ).rejects.toThrow('A project zip file is required');
+    });
+
+    it('should throw BadRequestError when project.json is not in the archive', async () => {
+      mockAdmZipInstance.getEntries.mockReturnValue([
+        { entryName: `${oldId}/1/field-mapper.json`, isDirectory: false },
+      ]);
+      await expect(
+        projectService.importProject(makeImportReq())
+      ).rejects.toThrow('project.json not found');
+    });
+
+    it('should throw BadRequestError when project.json is invalid JSON', async () => {
+      const projectEntry = { entryName: `${oldId}/project.json`, isDirectory: false };
+      mockAdmZipInstance.getEntries.mockReturnValue([projectEntry]);
+      mockAdmZipInstance.readAsText.mockReturnValue('not-json{');
+      await expect(
+        projectService.importProject(makeImportReq())
+      ).rejects.toThrow('not valid JSON');
+    });
+
+    it('should reject a zip bomb whose uncompressed size exceeds the limit', async () => {
+      const projectEntry = {
+        entryName: `${oldId}/project.json`,
+        isDirectory: false,
+        header: { size: 600 * 1024 * 1024 }, // 600 MB uncompressed, over the 500 MB cap
+      };
+      mockAdmZipInstance.getEntries.mockReturnValue([projectEntry]);
+      await expect(
+        projectService.importProject(makeImportReq())
+      ).rejects.toThrow('uncompressed size exceeds the allowed limit');
+      // Guard trips before anything is written or persisted.
+      expect(mockFs.writeFileSync).not.toHaveBeenCalled();
+      expect(mockProjectUpdate).not.toHaveBeenCalled();
     });
   });
 
@@ -577,8 +784,7 @@ describe('projects.service', () => {
       const mockModel = await import('../../../src/models/project-lowdb.js');
       (mockModel.default as any).data = { projects: [project] };
 
-      const ctMock = await import('../../../src/models/contentTypesMapper-lowdb.js');
-      (ctMock.default as any).chain.get.mockReturnValue({
+      (mockContentTypesDb.chain.get as ReturnType<typeof vi.fn>).mockReturnValue({
         find: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue({ id: 'ct-1', fieldMapping: [] }) }),
         findIndex: vi.fn().mockReturnValue({ value: vi.fn().mockReturnValue(0) }),
       });

@@ -48,23 +48,58 @@ const Mapper = ({
   isStackChanged: boolean;
   stack: IDropDown
 }) => {
-  const [selectedMappings, setSelectedMappings] = useState<{ [key: string]: string }>({});
+  const newMigrationData = useSelector((state: RootState) => state?.migration?.newMigrationData);
+  const dispatch = useDispatch();
+  // Seed from the saved localeMapping in Redux so the component doesn't wipe the existing
+  // mapping on mount. Critical for the restart flow — without this the previous run's locale
+  // mapping disappears the moment the user lands on Step 2 again.
+  const [selectedMappings, setSelectedMappings] = useState<{ [key: string]: string }>(
+    () => ({ ...(newMigrationData?.destination_stack?.localeMapping || {}) }),
+  );
+  // If Redux's localeMapping arrives *after* mount (e.g., fetchData dispatches it post-render),
+  // top up selectedMappings with any keys it has that we don't, so the master/additional rows
+  // keep their saved source values. Existing keys in selectedMappings (user-edited or seeded)
+  // are not overwritten.
+  useEffect(() => {
+    const fromRedux = newMigrationData?.destination_stack?.localeMapping || {};
+    setSelectedMappings((prev) => {
+      let next = prev;
+      for (const [k, v] of Object.entries(fromRedux)) {
+        if (v && (!(k in prev) || !prev[k])) {
+          if (next === prev) next = { ...prev };
+          next[k] = v as string;
+        }
+      }
+      return next;
+    });
+  }, [newMigrationData?.destination_stack?.localeMapping]);
   const [existingField, setExistingField] = useState<ExistingFieldType>({});
   const [existingLocale, setexistingLocale] = useState<ExistingFieldType>({});
   const [selectedCsOptions, setselectedCsOption] = useState<string[]>([]);
   const [selectedSourceOption, setselectedSourceOption] = useState<string[]>([]);
   const [csOptions, setcsOptions] = useState(options);
   const [sourceoptions, setsourceoptions] = useState(sourceOptions);
-  const newMigrationData = useSelector((state: RootState) => state?.migration?.newMigrationData);
-  const dispatch = useDispatch();
   const [selectedStack, setSelectedStack] = useState<IDropDown>();
   const [placeholder] = useState<string>('Select language');
+  // Guards the dispatch effect below from wiping a non-empty Redux localeMapping with an
+  // empty selectedMappings on the very first render (which happens when fetchData hasn't
+  // populated localeMapping yet at the moment of mount).
+  const hasDispatchedOnceRef = useRef(false);
 
   useEffect(()=>{
     setSelectedStack(stack);
   },[]);
 
   useEffect(() => {
+    if (
+      !hasDispatchedOnceRef.current &&
+      Object.keys(selectedMappings || {}).length === 0
+    ) {
+      // First render and we have nothing to dispatch — skip so the sync-from-Redux effect
+      // above can seed selectedMappings without our empty value wiping Redux first.
+      return;
+    }
+    hasDispatchedOnceRef.current = true;
     const newMigrationDataObj: INewMigration = {
       ...newMigrationData,
       destination_stack: {
@@ -92,20 +127,48 @@ const Mapper = ({
   useEffect(() => {
     const formattedoptions = options?.filter(
       (item: { label: string; value: string }) =>
-        !selectedCsOptions?.some((selected: string) => selected === item?.value) && !cmsLocaleOptions?.some((locale: {label: string, value: string}) => locale?.label === item?.value)
+        !selectedCsOptions?.some((selected: string) => selected === item?.value) &&
+        !cmsLocaleOptions?.some(
+          (locale: { label: string; value: string }) => locale?.label === item?.value
+        )
     );
 
+    // Also exclude source locales already consumed by a saved mapping (delta-restart case):
+    // selectedSourceOption only tracks in-session picks, so on restart the previous run's
+    // source values (e.g. the master row's "en") don't appear there and would otherwise show
+    // up again as selectable in a newly-added row's source dropdown.
+    const mappedSourceValues = new Set(
+      Object.values(selectedMappings || {}).filter(
+        (v): v is string => typeof v === 'string' && v.length > 0
+      )
+    );
     const adjustedOptions = sourceOptions?.filter(
       (item: { label: string; value: string }) =>
-        !selectedSourceOption?.some((selected: string) => selected === item?.label)
+        !selectedSourceOption?.some((selected: string) => selected === item?.label) &&
+        !mappedSourceValues.has(item?.label)
     );
     setcsOptions(formattedoptions);
     setsourceoptions(adjustedOptions);
-  }, [selectedCsOptions, selectedSourceOption, options]);
+    // sourceOptions must be in deps: on restart iteration the parent's sourceLocales arrives
+    // asynchronously from Redux *after* mount. Without this, sourceoptions stays stale ([]) and
+    // the Select language dropdown renders empty until Add Language forces unrelated re-renders.
+    // cmsLocaleOptions must be in deps too: on restart iteration it's rehydrated with the
+    // previous run's saved mappings *after* mount, so without it this filter never re-runs and
+    // already-mapped languages keep showing up as selectable options in a newly-added row.
+    // selectedMappings must be in deps so a source locale saved in Redux gets excluded from
+    // the source dropdown on restart (in-session picks alone can miss the rehydrated master row).
+  }, [
+    selectedCsOptions,
+    selectedSourceOption,
+    options,
+    sourceOptions,
+    cmsLocaleOptions,
+    selectedMappings
+  ]);
 
   useEffect(() => {
-    const updatedExistingField = {...existingField};
-    const updatedExistingLocale = {...existingLocale};
+    const updatedExistingField = { ...existingField };
+    const updatedExistingLocale = { ...existingLocale };
 
     // const validLabels = cmsLocaleOptions?.map((item)=> item?.label);
 
@@ -113,41 +176,52 @@ const Mapper = ({
       key?.includes('-master_locale')
     );
 
-    const recentMsterLocale = cmsLocaleOptions?.find((item) => item?.value === 'master_locale')?.label;
-    const presentLocale = `${recentMsterLocale}-master_locale`;
+    const recentMasterLocale = cmsLocaleOptions?.find(
+      (item) => item?.value === 'master_locale'
+    )?.label;
+    const presentLocale = `${recentMasterLocale}-master_locale`;
 
     Object.keys(updatedExistingField || {})?.forEach((key) => {
-      if ((existingMasterID !== presentLocale) || isStackChanged) {
+      if (existingMasterID !== presentLocale || isStackChanged) {
         delete updatedExistingField[key];
       }
     });
 
     Object.keys(updatedExistingLocale || {})?.forEach((key) => {
-      if ((existingMasterID !== presentLocale) || isStackChanged) {
+      if (existingMasterID !== presentLocale || isStackChanged) {
         delete updatedExistingLocale[key];
       }
     });
-    if ( (existingMasterID !== presentLocale) || isStackChanged) {
+    if (existingMasterID !== presentLocale || isStackChanged) {
       setselectedCsOption([]);
       setselectedSourceOption([]);
     }
 
     setexistingLocale(updatedExistingLocale);
 
-    cmsLocaleOptions?.map((locale, index)=>{
+    cmsLocaleOptions?.map((locale, index) => {
       const existingLabel = existingMasterID;
       const expectedLabel = `${locale?.label}-master_locale`;
 
       const isLabelMismatch = existingLabel && existingLabel?.localeCompare(expectedLabel) !== 0;
-      if(locale?.value === 'master_locale'){
+      if (locale?.value === 'master_locale') {
         if (!updatedExistingField?.[index]) {
           updatedExistingField[index] = {
             label: `${locale?.label}`,
-            value: `${locale?.label}-master_locale`,
+            value: `${locale?.label}-master_locale`
+          };
+        }
+        // Reflect the saved master source locale in the row UI (the master row reads its
+        // source value from existingLocale[label], not from `locale.value`). Without this
+        // the source dropdown looks blank on restart even though Redux has the value.
+        const savedMasterSource = selectedMappings?.[`${locale?.label}-master_locale`];
+        if (savedMasterSource && !updatedExistingLocale?.[locale?.label]) {
+          updatedExistingLocale[locale?.label] = {
+            label: savedMasterSource,
+            value: savedMasterSource
           };
         }
 
-  
         if (isLabelMismatch || isStackChanged) {
           setselectedCsOption([]);
           setselectedSourceOption([]);
@@ -155,28 +229,56 @@ const Mapper = ({
           setExistingField({});
 
           // 🔧 FIX: Merge with existing mappings instead of replacing
-          setSelectedMappings(prev => ({
+          setSelectedMappings((prev) => ({
             ...prev,
-            [`${locale?.label}-master_locale`]: '',
+            [`${locale?.label}-master_locale`]: ''
           }));
-          
-        }
-        else if ( !isLabelMismatch && !isStackChanged ) {
-          const key = `${locale?.label}-master_locale`
+        } else if (!isLabelMismatch && !isStackChanged) {
+          const key = `${locale?.label}-master_locale`;
           // 🔧 FIX: Merge with existing mappings instead of replacing
-          setSelectedMappings(prev => ({
+          setSelectedMappings((prev) => ({
             ...prev,
-            [key]: prev?.[key] ? prev?.[key] : '',
+            [key]: prev?.[key] ? prev?.[key] : ''
           }));
         }
-      }        
-    })
-  
+      }
+    });
+
     setExistingField(updatedExistingField);
-  
-   
-   }, [cmsLocaleOptions]);
-  
+  }, [cmsLocaleOptions]);
+
+  // On a delta-migration restart, `selectedMappings` can hydrate from Redux *after* the
+  // effect above has already run (which is what reflects the saved master-locale source into
+  // existingLocale). That effect only depends on cmsLocaleOptions, so it won't re-run when
+  // selectedMappings arrives later, leaving the master row's source dropdown blank on first
+  // load. Re-sync it here instead of adding selectedMappings to the effect above, since that
+  // effect also writes to selectedMappings and would loop.
+  //
+  // We also fall back to reading the saved master source directly from Redux's localeMapping
+  // when selectedMappings is empty for the master key. During the mount race on restart, the
+  // effect above can dispatch an empty master mapping to Redux (via its else-if branch when
+  // `prev[key]` is undefined at effect time) before the sync-from-Redux effect at the top of
+  // the component has caught up. Reading Redux directly here keeps the master source visible
+  // in that transient state.
+  const reduxLocaleMapping = newMigrationData?.destination_stack?.localeMapping;
+  useEffect(() => {
+    const masterLocale = cmsLocaleOptions?.find((item) => item?.value === 'master_locale');
+    if (!masterLocale) return;
+
+    const key = `${masterLocale.label}-master_locale`;
+    const savedMasterSource =
+      selectedMappings?.[key] || reduxLocaleMapping?.[key];
+    if (!savedMasterSource) return;
+
+    setexistingLocale((prev) => {
+      if (prev?.[masterLocale.label]?.label === savedMasterSource) return prev;
+      return {
+        ...prev,
+        [masterLocale.label]: { label: savedMasterSource, value: savedMasterSource }
+      };
+    });
+  }, [selectedMappings, cmsLocaleOptions, reduxLocaleMapping]);
+
 
   // function for change select value
   const handleSelectedCsLocale = (
@@ -228,18 +330,34 @@ const Mapper = ({
         //updatedMappings[""] = valueToKeep;
       }
       else if (type === 'csLocale' && selectedLocaleKey) {
-    
+
         if(updatedMappings?.[CS_ENTRIES?.UNMAPPED_LOCALE_KEY] === existingLocale?.[index]?.label){
           updatedMappings[selectedLocaleKey] = existingLocale?.[index]?.label;
-          delete updatedMappings?.[CS_ENTRIES?.UNMAPPED_LOCALE_KEY];  
-        }else{
-           const oldlabel = Object?.keys?.(updatedMappings)?.[index - 1];
-           
-           // Delete old key and assign to new key
-          delete updatedMappings?.[oldlabel];
-          updatedMappings[selectedLocaleKey] = existingLocale?.[index]?.label
-            ? existingLocale?.[index]?.label
-            : '';
+          delete updatedMappings?.[CS_ENTRIES?.UNMAPPED_LOCALE_KEY];
+        } else {
+          // Look up the row's PRIOR CS destination via existingField (captured into
+          // `existingLabel` above), not by position. The previous logic used
+          // `Object.keys(mappings)[index - 1]`, which for index=1 grabbed the MASTER row's
+          // key and deleted it — corrupting localeMapping to a state with no `-master_locale`
+          // entry. That in turn crashed the CLI audit ("Master locale undefined ...") and
+          // wedged the Execute step in a "started, never completed" state on delta iterations.
+          const oldKey = existingLabel?.value;
+          // Never delete the master row's key from this handler: the master Select is
+          // disabled in the UI, but a defensive guard keeps a future refactor from re-opening
+          // the corruption path.
+          const isMasterKey =
+            typeof oldKey === 'string' && oldKey.endsWith('-master_locale');
+          // Preserve any source already mapped to this row's previous destination so the
+          // user doesn't lose their pick when they change the CS destination.
+          const preservedSource =
+            oldKey && !isMasterKey ? updatedMappings?.[oldKey] : undefined;
+          if (oldKey && !isMasterKey && oldKey !== selectedLocaleKey) {
+            delete updatedMappings?.[oldKey];
+          }
+          updatedMappings[selectedLocaleKey] =
+            (preservedSource && preservedSource.length > 0
+              ? preservedSource
+              : existingLocale?.[index]?.label) || '';
         }
       }
 
@@ -296,12 +414,14 @@ const Mapper = ({
         updatedMappings[existingLabel?.value] = ''
       }
       else if (selectedLocaleKey) {
-        // 🔧 FIX: Use the actual Contentstack locale code, or source locale in lowercase as fallback
-        const mappingKey = existingLabel?.value || existingLabel?.label || selectedValue?.label?.toLowerCase();
-        
-        updatedMappings[mappingKey] = selectedValue?.label
-          ? selectedValue?.label
-          : '';
+        // Only persist if a CS locale has already been selected for this row.
+        // If the user picks source before CS, existingLabel is unset and writing
+        // to a fallback key (source locale lowercased) would inflate filledMappingCount
+        // and incorrectly re-enable Add Language for an incomplete row.
+        const mappingKey = existingLabel?.value || existingLabel?.label;
+        if (mappingKey) {
+          updatedMappings[mappingKey] = selectedValue?.label ? selectedValue?.label : '';
+        }
       }
 
       return updatedMappings;
@@ -383,11 +503,25 @@ const Mapper = ({
   return (
     <>
       {cmsLocaleOptions?.length > 0  ? (
-        cmsLocaleOptions?.map((locale: {label:string, value: string}, index: number) => (
-          
+        cmsLocaleOptions?.map((locale: {label:string, value: string}, index: number) => {
+          // Identify master rows defensively: usually the `value` marker is `'master_locale'`,
+          // but some rehydration paths in this file historically wrote the raw source string
+          // (e.g. `'en'`) into `value` for master keys, which dropped the row into the
+          // editable non-master render branch. Falling back to a label match against the
+          // stack's master locale keeps the master row locked even if that ever regresses.
+          const isMasterRow =
+            locale?.value === 'master_locale' ||
+            (stack?.master_locale != null &&
+              locale?.label === stack?.master_locale);
+          // Lock rows only when the parent flag is set (step > 2 or iteration > 1) AND
+          // the row has a rebuilt value from a prior iteration. Rebuilt rows always have
+          // locale.value set; newly-added rows keep value='' so they stay editable until
+          // the user advances, letting them correct a wrong selection before saving.
+          const isRowLocked = isDisabled && !!locale?.value;
+          return (
           <div key={locale.label} className="lang-container">
-         
-            {locale?.value === 'master_locale' ? (
+
+            {isMasterRow ? (
               <Tooltip
                 content="This is the default locale of above selected stacks and cannot be changed. Please select a corresponding language to map."
                 position="top"
@@ -431,7 +565,10 @@ const Mapper = ({
                 version="v2"
                 hideSelectedOptions={true}
                 isClearable={true}
-                isDisabled={isDisabled}
+                // Row lock: rebuilt rows (have a `value` from the prior mapping) or rows whose
+                // mapping is already saved to Redux stay locked. Newly-added rows have an empty
+                // value and no Redux entry, so they remain editable for the user to fill in.
+                isDisabled={isRowLocked}
                 //className="select-container"
                 menuPlacement="auto"
               />
@@ -480,13 +617,16 @@ const Mapper = ({
                 version="v2"
                 hideSelectedOptions={true}
                 isClearable={true}
-                isDisabled={isDisabled}
+                // Row lock: rebuilt rows (have a `value` from the prior mapping) or rows whose
+                // mapping is already saved to Redux stay locked. Newly-added rows have an empty
+                // value and no Redux entry, so they remain editable for the user to fill in.
+                isDisabled={isRowLocked}
                 //className="select-container"
                 menuPlacement="auto"
               />
             }
             <div className={'delete-icon'}>
-              {locale?.value !== 'master_locale' && !isDisabled && (
+              {!isMasterRow && !isRowLocked && (
                 <Tooltip content={'Delete'} position="top" showArrow={false}>
                   <Icon
                     icon="Trash"
@@ -504,7 +644,8 @@ const Mapper = ({
               )}
             </div>
           </div>
-        ))
+          );
+        })
       ) : (
         <Info
           className="info-tag"
@@ -571,66 +712,100 @@ const LanguageMapper = ({stack, uid} :{ stack : IDropDown, uid : string}) => {
           label: item,
           value: item
         }));
-        
-        setsourceLocales(sourceLocale);
+
+        // Guard against clobbering a populated sourceLocales with `undefined` when fetchData
+        // runs before Redux's sourceLocale has hydrated on a restarted iteration. A legitimately
+        // empty array IS a valid state (e.g. a source with no locales yet), so only skip when
+        // the value isn't an array at all.
+        if (Array.isArray(sourceLocale)) {
+          setsourceLocales(sourceLocale);
+        }
         setoptions(allLocales);
         const keys = Object?.keys(newMigrationData?.destination_stack?.localeMapping || {})?.find( key => key === `${newMigrationData?.destination_stack?.selectedStack?.master_locale}-master_locale`);
-        if((Object?.entries(newMigrationData?.destination_stack?.localeMapping)?.length === 0 || 
-        !keys || 
-        currentStack?.uid !== previousStack?.uid || isStackChanged) &&
-        newMigrationData?.project_current_step <= 2)
-        {
-         setcmsLocaleOptions((prevList: { label: string ; value: string }[]) => {
-          const newLabel = stack?.master_locale ?? '';
-    
-            const isPresent = prevList?.filter(
-              (item: { label: string; value: string }) => (item?.value === 'master_locale')
+        const isRestartIteration = (newMigrationData?.iteration ?? 1) > 1;
+
+        // RESTART (iteration > 1): rebuild the table directly from the saved localeMapping so
+        // each entry becomes exactly one row — the master row keyed `<code>-master_locale`
+        // renders with value='master_locale' (locked); additional rows render with their
+        // source locale value. No master-logic branch and no separate rehydration block, so
+        // the two can't collide and produce phantom duplicates.
+        if (isRestartIteration) {
+          const savedMapping = newMigrationData?.destination_stack?.localeMapping || {};
+          const rebuilt = Object?.entries(savedMapping)?.map(([key, value]) => {
+            const isMasterKey = key?.endsWith('-master_locale');
+            return isMasterKey
+              ? { label: key.replace(/-master_locale$/, ''), value: 'master_locale' }
+              : { label: key, value: String(value) };
+          });
+          // Preserve any pending newly-added empty rows the user is filling out.
+          setcmsLocaleOptions((prevList) => {
+            const pendingNewRows = (prevList ?? []).filter((r) => !r?.value);
+            return [...rebuilt, ...pendingNewRows];
+          });
+        } else {
+          if((Object?.entries(newMigrationData?.destination_stack?.localeMapping)?.length === 0 ||
+          !keys ||
+          currentStack?.uid !== previousStack?.uid || isStackChanged) &&
+          newMigrationData?.project_current_step <= 2)
+          {
+           setcmsLocaleOptions((prevList: { label: string ; value: string }[]) => {
+            const newLabel = stack?.master_locale ?? '';
+
+              const isPresent = prevList?.filter(
+                (item: { label: string; value: string }) => (item?.value === 'master_locale')
+              );
+              if(isPresent?.[0]?.label !== newLabel || currentStack?.uid !== previousStack?.uid || isStackChanged){
+                //setisStackChanged(false);
+                return [
+                  ...prevList?.filter(item => (item?.value !== 'master_locale' && item?.value !== '')) ?? [],
+                  {
+                    label: newLabel,
+                    value: 'master_locale',
+                  }
+                ];
+              }
+              if (isPresent?.length <= 0 ) {
+                return [
+                  ...prevList,
+                  {
+                    label: newLabel,
+                    value: 'master_locale'
+                  }
+                ];
+              }
+
+              return prevList;
+            });}
+          // Re-hydrate the saved locale mapping into the table when the user has progressed past
+          // Step 2 in a normal (non-restart) flow.
+          if (newMigrationData?.project_current_step > 2) {
+            Object?.entries(newMigrationData?.destination_stack?.localeMapping || {})?.forEach(
+              ([key, value]) => {
+                setcmsLocaleOptions((prevList) => {
+                  // Master-key entries (`<code>-master_locale`) must rebuild with
+                  // value='master_locale' — the marker string the render layer keys off to
+                  // hardcode the CS Select as disabled and mark this row as master. Using
+                  // the raw source value here (e.g. 'en') would drop the master row into the
+                  // normal-row render branch, which is editable when the parent isDisabled
+                  // prop isn't set (a race window during the Step 1 → Step 2 navigation on
+                  // an iteration-1 revisit). Keep master rows locked by preserving the marker.
+                  const isMasterKey = typeof key === 'string' && key.endsWith('-master_locale');
+                  const labelKey = key?.replace(/-master_locale$/, '');
+                  const exists = prevList?.some((item) => item?.label === labelKey);
+                  if (!exists) {
+                    return [
+                      ...prevList,
+                      {
+                        label: labelKey,
+                        value: isMasterKey ? 'master_locale' : String(value)
+                      }
+                    ];
+                  }
+                  return prevList;
+                });
+              }
             );
-            if(isPresent?.[0]?.label !== newLabel || currentStack?.uid !== previousStack?.uid || isStackChanged){
-              //setisStackChanged(false);
-              return [
-                ...prevList?.filter(item => (item?.value !== 'master_locale' && item?.value !== '')) ?? [],
-                {
-                  label: newLabel,
-                  value: 'master_locale',
-                }
-              ];
-            }
-            if (isPresent?.length <= 0 ) {
-              return [
-                ...prevList,
-                {
-                  label: newLabel,
-                  value: 'master_locale'
-                }
-              ];
-            }
-
-            return prevList;
-          });}
-        if (newMigrationData?.project_current_step > 2) {
-          Object?.entries(newMigrationData?.destination_stack?.localeMapping || {})?.forEach(
-            ([key, value]) => {
-              setcmsLocaleOptions((prevList) => {
-                const labelKey = key?.replace(/-master_locale$/, '');
-
-                // Check if the key already exists in the list
-                const exists = prevList?.some((item) => item?.label === labelKey);
-
-                if (!exists) {
-                  return [
-                    ...prevList,
-                    {
-                      label: labelKey,
-                      value: String(value)
-                    }
-                  ];
-                }
-
-                return prevList; // Return the same list if key exists
-              });
-            }
-          );
+          }
         }
         setisLoading(false);
       } catch (error) {
@@ -685,7 +860,7 @@ const LanguageMapper = ({stack, uid} :{ stack : IDropDown, uid : string}) => {
                 cmsLocaleOptions={cmsLocaleOptions}
                 handleLangugeDelete={handleDeleteLocale}
                 sourceOptions={sourceLocales}
-                isDisabled={newMigrationData?.project_current_step > 2}
+                isDisabled={newMigrationData?.project_current_step > 2 || (newMigrationData?.iteration ?? 1) > 1}
                 isStackChanged={isStackChanged}
                 stack={stack ?? DEFAULT_DROPDOWN}
               />
@@ -699,13 +874,49 @@ const LanguageMapper = ({stack, uid} :{ stack : IDropDown, uid : string}) => {
             icon="AddPlus"
             onClick={addRowComp}
             size="small"
-            disabled={
-              Object.keys(newMigrationData?.destination_stack?.localeMapping || {})?.length ===
-                newMigrationData?.destination_stack?.sourceLocale?.length ||
-              cmsLocaleOptions?.length ===
-                newMigrationData?.destination_stack?.sourceLocale?.length ||
-              newMigrationData?.project_current_step > 2
-            }
+            disabled={(() => {
+              const isRestartIteration = (newMigrationData?.iteration ?? 1) > 1;
+              // Non-restart: lock Add Language past Step 2, and prevent adding more rows than
+              // there are source locales (1:1 mapping is required for first-time migration).
+              if (!isRestartIteration) {
+                return (
+                  Object.keys(newMigrationData?.destination_stack?.localeMapping || {})?.length ===
+                    newMigrationData?.destination_stack?.sourceLocale?.length ||
+                  cmsLocaleOptions?.length ===
+                    newMigrationData?.destination_stack?.sourceLocale?.length ||
+                  newMigrationData?.project_current_step > 2
+                );
+              }
+              // Restart iteration: keep Add Language enabled as long as there is still an
+              // un-mapped source locale, regardless of whether prior rows are fully filled.
+              // Users can add multiple empty rows and fill them in any order.
+              //
+              // Block when:
+              //   (a) `sourceLocales` hasn't hydrated from Redux yet — new rows would have
+              //       nothing to pick in the source dropdown,
+              //   (b) every available source is already mapped — same reason,
+              //   (c) the number of rows on screen already equals the number of source
+              //       locales — otherwise a user hammering Add would spawn empty rows that
+              //       can never be filled (only N sources exist for N rows). The row cap
+              //       kicks in even before any mapping happens (e.g. 3 sources → max 3 rows,
+              //       whether they're mapped yet or not).
+              const savedMapping = newMigrationData?.destination_stack?.localeMapping || {};
+              const mappedSources = new Set(
+                Object.values(savedMapping).filter(
+                  (v): v is string => typeof v === 'string' && v?.length > 0
+                )
+              );
+              // Drive the count from the hydrated `sourceLocales` state (not directly from
+              // Redux), so during the async-hydration window — when Redux's sourceLocale is
+              // still undefined/empty — the button stays disabled instead of letting users
+              // add a row whose source dropdown has nothing to pick from yet.
+              const totalSources = sourceLocales?.length ?? 0;
+              const sourcesNotReady = totalSources === 0;
+              const allSourcesMapped = totalSources > 0 && mappedSources.size >= totalSources;
+              const rowCapReached =
+                totalSources > 0 && (cmsLocaleOptions?.length ?? 0) >= totalSources;
+              return sourcesNotReady || allSourcesMapped || rowCapReached;
+            })()}
           >
             Add Language
           </Button>

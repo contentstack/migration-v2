@@ -38,7 +38,9 @@
     "@emnapi/runtime": "1.9.1",
     "@emnapi/wasi-threads": "1.2.0",
     "@wordpress/block-serialization-default-parser": "^5.46.0",
-    "axios": "^1.16.0",
+    "adm-zip": "^0.5.17",
+    "archiver": "^8.0.0",
+    "axios": "^1.20.0",
     "cheerio": "^1.2.0",
     "chokidar": "^3.6.0",
     "cors": "^2.8.5",
@@ -57,7 +59,8 @@
     "lodash": "^4.18.1",
     "lowdb": "^7.0.1",
     "mkdirp": "^3.0.1",
-    "mysql2": "^3.16.2",
+    "multer": "^2.5.0",
+    "mysql2": "^3.23.1",
     "p-limit": "^6.2.0",
     "php-serialize": "^5.1.3",
     "socket.io": "^4.7.5",
@@ -65,6 +68,8 @@
     "winston": "^3.11.0"
   },
   "devDependencies": {
+    "@types/adm-zip": "^0.5.8",
+    "@types/archiver": "^8.0.0",
     "@types/cors": "^2.8.17",
     "@types/express": "^4.17.21",
     "@types/express-session": "^1.18.2",
@@ -73,6 +78,7 @@
     "@types/jsdom": "^21.1.7",
     "@types/jsonwebtoken": "^9.0.5",
     "@types/lodash": "^4.17.0",
+    "@types/multer": "^2.1.0",
     "@types/node": "^20.10.4",
     "@types/supertest": "^6.0.3",
     "@types/wordpress__block-library": "^2.6.3",
@@ -92,9 +98,9 @@
   },
   "overrides": {
     "@contentstack/cli-utilities": {
-      "axios": ">=1.15.0"
+      "axios": ">=1.20.0"
     },
-    "qs": ">=6.14.2",
+    "qs": ">=6.16.1",
     "tmp": ">=0.2.4",
     "minimatch": ">=10.2.3",
     "ajv": ">=8.18.0",
@@ -102,7 +108,16 @@
     "rollup": ">=4.59.0",
     "tar": ">=7.5.8",
     "@tootallnate/once": ">=3.0.1",
-    "undici": ">=7.24.0"
+    "undici": ">=7.24.0",
+    "npm": ">=11.17.0",
+    "fast-uri": ">=4.2.3",
+    "brace-expansion": ">=5.0.9",
+    "@contentstack/json-rte-serializer@<3": {
+      "uuid": "^11.1.1"
+    },
+    "@wordpress/components@<28": {
+      "uuid": "^11.1.1"
+    }
   },
   "keywords": []
 }
